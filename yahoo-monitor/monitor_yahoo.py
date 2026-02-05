@@ -23,72 +23,59 @@ def translate_text(text, dest_lang='zh-cn'):
         return f"【翻译暂不可用】{text}"
 
 def fetch_yahoo_news():
-    print(f"正在尝试连接: {TARGET_URL}")
-    # 模拟真实浏览器的 Header
-    headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
-        'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
-        'Referer': 'https://www.yahoo.co.jp/'
-    }
+    # 尝试多个可能的公告入口，增加容错率
+    urls = [
+        "https://topics.shopping.yahoo.co.jp/notice/index.html",
+        "https://business-ec.yahoo.co.jp/info/"
+    ]
     
-    try:
-        response = requests.get(TARGET_URL, headers=headers, timeout=15)
-        response.encoding = 'utf-8'
-        
-        if response.status_code != 200:
-            print(f"访问失败，状态码: {response.status_code}")
-            return []
+    headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+    }
 
-        soup = BeautifulSoup(response.text, 'html.parser')
-        news_items = []
-        
-        # 针对 Yahoo Japan Shopping 公告页的结构优化
-        # 寻找包含公告的列表元素
-        articles = soup.select('dl.noticeList dt, ul.listContent li')[:15]
-        
-        if not articles:
-            # 备选方案：尝试更通用的选择器
-            articles = soup.find_all(['dt', 'li'], class_=lambda x: x and 'item' in x.lower())[:10]
+    for url in urls:
+        try:
+            print(f"尝试抓取: {url}")
+            response = requests.get(url, headers=headers, timeout=15)
+            if response.status_code == 200:
+                print(f"成功连接到: {url}")
+                response.encoding = 'utf-8'
+                soup = BeautifulSoup(response.text, 'html.parser')
+                
+                # 针对 topics.shopping 结构的提取
+                news_items = []
+                # 查找包含链接的列表项
+                articles = soup.select('li.list-item, .noticeList dt') 
+                
+                if not articles:
+                    # 备用方案：抓取所有包含公告链接的 a 标签
+                    articles = [a.parent for a in soup.find_all('a', href=True) if 'notice' in a['href']][:10]
 
-        for article in articles:
-            try:
-                # 寻找日期和链接
-                link_elem = article.find('a')
-                if not link_elem: continue
+                for article in articles:
+                    link_elem = article.find('a')
+                    if link_elem and link_elem.text.strip():
+                        title_jp = link_elem.get_text().strip()
+                        link = link_elem['href']
+                        if link.startswith('/'):
+                            link = "https://topics.shopping.yahoo.co.jp" + link
+                        
+                        title_cn = translate_text(title_jp)
+                        news_items.append({
+                            'date': "最新公告",
+                            'title_cn': title_cn,
+                            'title_jp': title_jp,
+                            'link': link,
+                            'tags': ["新发布"]
+                        })
                 
-                title_jp = link_elem.get_text().strip()
-                link = link_elem.get('href')
-                if link.startswith('/'):
-                    link = "https://topics.shopping.yahoo.co.jp" + link
-                
-                # 尝试寻找附近的日期文本
-                date_elem = article.find_previous_sibling('dd') or article.select_one('.date')
-                date_text = date_elem.get_text().strip() if date_elem else datetime.now().strftime("%Y-%m-%d")
-
-                print(f"发现文章: {title_jp[:20]}...")
-                title_cn = translate_text(title_jp)
-                
-                tags = []
-                if any(k in title_jp for k in ['重要', '改定', '停止', 'メンテナンス']):
-                    tags.append("重要通知")
-                
-                news_items.append({
-                    'date': date_text,
-                    'title_cn': title_cn,
-                    'title_jp': title_jp,
-                    'link': link,
-                    'tags': tags
-                })
-                time.sleep(0.5) # 微小延迟
-            except Exception as e:
-                print(f"处理单条新闻出错: {e}")
-                continue
-        
-        return news_items
-
-    except Exception as e:
-        print(f"网络请求出错: {e}")
-        return []
+                if news_items:
+                    return news_items
+            else:
+                print(f"页面返回状态码: {response.status_code}")
+        except Exception as e:
+            print(f"抓取 {url} 时出错: {e}")
+            
+    return [] # 如果全部失败
 
 def generate_html(news_data):
     # (保持之前的 HTML 模板不变，仅更新数据渲染部分)
@@ -133,3 +120,4 @@ def generate_html(news_data):
 if __name__ == "__main__":
     news = fetch_yahoo_news()
     generate_html(news)
+
