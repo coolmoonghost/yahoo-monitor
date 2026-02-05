@@ -1,0 +1,40 @@
+name: Daily Yahoo Monitor
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch: 
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+    - name: Check out code
+      uses: actions/checkout@v3
+
+    - name: Set up Python
+      uses: actions/setup-python@v4
+      with:
+        python-version: '3.9'
+
+    - name: Install dependencies
+      run: |
+        # 注意：这里路径改成了指向你的子文件夹
+        pip install -r yahoo-monitor/requirements.txt
+
+    - name: Run script
+      run: |
+        # 注意：这里也指向了子文件夹
+        python yahoo-monitor/monitor_yahoo.py
+
+    - name: Commit and Push
+      run: |
+        git config --global user.name "GitHub Action"
+        git config --global user.email "action@github.com"
+        # 强制把生成的网页放在最外层，方便你通过 Pages 查看
+        git add yahoo_seller_news.html
+        git commit -m "Update news report" || exit 0
+        git push
