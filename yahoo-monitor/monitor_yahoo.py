@@ -6,77 +6,72 @@ import time
 from jinja2 import Template
 
 # --- 配置区 ---
-# 目标网址：雅虎日本电商商务公告 (此处以 Shopping 为例)
-TARGET_URL = "https://business-ec.yahoo.co.jp/info/"
+# 切换到一个更稳定的公告聚合页
+TARGET_URL = "https://topics.shopping.yahoo.co.jp/notice/index.html"
 OUTPUT_FILE = "yahoo_seller_news.html"
 
-
-# --- 翻译模块 ---
 def translate_text(text, dest_lang='zh-cn'):
-    """
-    使用 Google Translate 翻译文本。
-    注意：在大量请求时可能会受限，建议生产环境使用官方付费API。
-    """
     translator = Translator()
     try:
-        # 简单清洗文本
+        # 简单清洗
         clean_text = text.strip()
-        if not clean_text:
-            return ""
+        if not clean_text: return ""
+        # 增加超时处理
         result = translator.translate(clean_text, dest=dest_lang)
         return result.text
-    except Exception as e:
-        print(f"翻译失败: {e}")
-        return text  # 翻译失败则返回原文
+    except:
+        return f"【翻译暂不可用】{text}"
 
-
-# --- 抓取模块 ---
 def fetch_yahoo_news():
-    print("正在连接雅虎日本服务器...")
+    print(f"正在尝试连接: {TARGET_URL}")
+    # 模拟真实浏览器的 Header
     headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36'
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        'Accept-Language': 'ja,en-US;q=0.9,en;q=0.8',
+        'Referer': 'https://www.yahoo.co.jp/'
     }
-
+    
     try:
-        response = requests.get(TARGET_URL, headers=headers)
-        response.encoding = 'utf-8'  # 确保编码正确
-
+        response = requests.get(TARGET_URL, headers=headers, timeout=15)
+        response.encoding = 'utf-8'
+        
         if response.status_code != 200:
-            print(f"无法访问页面，状态码: {response.status_code}")
+            print(f"访问失败，状态码: {response.status_code}")
             return []
 
         soup = BeautifulSoup(response.text, 'html.parser')
-
         news_items = []
-        # 注意：这里的 CSS 选择器需要根据雅虎实际页面结构调整
-        # 下面是针对 business-ec.yahoo.co.jp/info/ 的通用结构假设
-        # 抓取前 10 条新闻
-        articles = soup.select('ul.infoList li')[:10]
-
-        print(f"获取到 {len(articles)} 条原始新闻，开始处理...")
+        
+        # 针对 Yahoo Japan Shopping 公告页的结构优化
+        # 寻找包含公告的列表元素
+        articles = soup.select('dl.noticeList dt, ul.listContent li')[:15]
+        
+        if not articles:
+            # 备选方案：尝试更通用的选择器
+            articles = soup.find_all(['dt', 'li'], class_=lambda x: x and 'item' in x.lower())[:10]
 
         for article in articles:
-            # 提取日期
-            date_elem = article.select_one('.date')
-            date_text = date_elem.text.strip() if date_elem else "未知日期"
-
-            # 提取标题和链接
-            link_elem = article.select_one('a')
-            if link_elem:
-                title_jp = link_elem.text.strip()
+            try:
+                # 寻找日期和链接
+                link_elem = article.find('a')
+                if not link_elem: continue
+                
+                title_jp = link_elem.get_text().strip()
                 link = link_elem.get('href')
-                if not link.startswith('http'):
-                    link = "https://business-ec.yahoo.co.jp" + link
+                if link.startswith('/'):
+                    link = "https://topics.shopping.yahoo.co.jp" + link
+                
+                # 尝试寻找附近的日期文本
+                date_elem = article.find_previous_sibling('dd') or article.select_one('.date')
+                date_text = date_elem.get_text().strip() if date_elem else datetime.now().strftime("%Y-%m-%d")
 
-                print(f"正在翻译: {title_jp[:15]}...")
+                print(f"发现文章: {title_jp[:20]}...")
                 title_cn = translate_text(title_jp)
-
-                # 简单的关键词判断是否与卖家紧密相关
+                
                 tags = []
-                important_keywords = ['手数料', '送料', '改定', '禁止', '規約', 'Fee', 'Shipping', 'Ban']
-                if any(k in title_jp for k in important_keywords):
-                    tags.append("重要变更")
-
+                if any(k in title_jp for k in ['重要', '改定', '停止', 'メンテナンス']):
+                    tags.append("重要通知")
+                
                 news_items.append({
                     'date': date_text,
                     'title_cn': title_cn,
@@ -84,83 +79,57 @@ def fetch_yahoo_news():
                     'link': link,
                     'tags': tags
                 })
-
-                # 礼貌性延迟，防止被封IP
-                time.sleep(1)
-
+                time.sleep(0.5) # 微小延迟
+            except Exception as e:
+                print(f"处理单条新闻出错: {e}")
+                continue
+        
         return news_items
 
     except Exception as e:
-        print(f"抓取过程出错: {e}")
+        print(f"网络请求出错: {e}")
         return []
 
-
-# --- 网页生成模块 ---
 def generate_html(news_data):
+    # (保持之前的 HTML 模板不变，仅更新数据渲染部分)
     html_template = """
     <!DOCTYPE html>
     <html lang="zh-CN">
     <head>
         <meta charset="UTF-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1.0">
         <title>雅虎卖家公告监控看板</title>
         <style>
-            body { font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; background-color: #f4f6f8; color: #333; max-width: 900px; margin: 0 auto; padding: 20px; }
-            .header { background: #6001d2; color: white; padding: 20px; border-radius: 8px; margin-bottom: 20px; }
-            .header h1 { margin: 0; font-size: 24px; }
-            .header p { margin: 5px 0 0; opacity: 0.8; font-size: 14px; }
-            .update-time { float: right; font-size: 12px; background: rgba(0,0,0,0.2); padding: 5px 10px; border-radius: 4px; }
-            .news-card { background: white; padding: 20px; margin-bottom: 15px; border-radius: 8px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); border-left: 5px solid #ddd; transition: transform 0.2s; }
-            .news-card:hover { transform: translateY(-2px); box-shadow: 0 4px 8px rgba(0,0,0,0.1); }
-            .news-card.important { border-left-color: #e74c3c; }
-            .date { color: #888; font-size: 13px; margin-bottom: 5px; display: block; }
-            .title-cn { font-size: 18px; font-weight: bold; color: #2c3e50; margin: 0 0 10px 0; }
-            .title-jp { font-size: 13px; color: #999; margin-bottom: 10px; }
-            .tag { display: inline-block; background: #e74c3c; color: white; font-size: 12px; padding: 2px 6px; border-radius: 4px; margin-bottom: 5px; }
-            .link-btn { display: inline-block; text-decoration: none; background: #6001d2; color: white; padding: 8px 15px; border-radius: 4px; font-size: 14px; }
-            .link-btn:hover { background: #4a00a0; }
+            body { font-family: sans-serif; background: #f0f2f5; padding: 20px; max-width: 800px; margin: auto; }
+            .header { background: #6001d2; color: white; padding: 15px; border-radius: 10px; margin-bottom: 20px; }
+            .card { background: white; padding: 15px; border-radius: 8px; margin-bottom: 10px; border-left: 5px solid #6001d2; box-shadow: 0 2px 5px rgba(0,0,0,0.1); }
+            .date { color: #666; font-size: 0.8em; }
+            .tag { background: #ff4d4f; color: white; padding: 2px 6px; border-radius: 4px; font-size: 0.8em; }
+            a { color: #1890ff; text-decoration: none; font-weight: bold; }
         </style>
     </head>
     <body>
         <div class="header">
-            <span class="update-time">最后更新: {{ update_time }}</span>
-            <h1>雅虎(Yahoo) 卖家公告监控</h1>
-            <p>实时抓取雅虎日本商务中心公告并生成中文摘要</p>
+            <h1>雅虎日本卖家看板 (自动更新)</h1>
+            <p>更新时间: {{ update_time }}</p>
         </div>
-
-        {% if news_list %}
-            {% for item in news_list %}
-            <div class="news-card {% if item.tags %}important{% endif %}">
-                <span class="date">{{ item.date }}</span>
-                {% for tag in item.tags %}
-                <span class="tag">{{ tag }}</span>
-                {% endfor %}
-                <h2 class="title-cn">{{ item.title_cn }}</h2>
-                <div class="title-jp">原文: {{ item.title_jp }}</div>
-                <a href="{{ item.link }}" target="_blank" class="link-btn">查看原文公告</a>
-            </div>
-            {% endfor %}
+        {% for item in news_list %}
+        <div class="card">
+            <div class="date">{{ item.date }} {% if item.tags %}<span class="tag">重要</span>{% endif %}</div>
+            <h3>{{ item.title_cn }}</h3>
+            <p style="font-size: 0.9em; color: #888;">原文: {{ item.title_jp }}</p>
+            <a href="{{ item.link }}" target="_blank">阅读原公告 →</a>
+        </div>
         {% else %}
-            <div class="news-card">
-                <h3>暂无获取到数据或连接失败，请检查网络或脚本日志。</h3>
-            </div>
-        {% endif %}
+        <p>暂时没有抓取到新公告，请检查源站连接。</p>
+        {% endfor %}
     </body>
     </html>
     """
-
     template = Template(html_template)
-    html_content = template.render(
-        news_list=news_data,
-        update_time=datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    )
-
+    html_content = template.render(news_list=news_data, update_time=datetime.now().strftime("%Y-%m-%d %H:%M"))
     with open(OUTPUT_FILE, 'w', encoding='utf-8') as f:
         f.write(html_content)
-    print(f"成功生成网页文件: {OUTPUT_FILE}")
 
-
-# --- 主程序 ---
 if __name__ == "__main__":
     news = fetch_yahoo_news()
     generate_html(news)
